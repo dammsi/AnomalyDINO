@@ -164,7 +164,8 @@ def read_tiff(file_path_no_ext, exts=('.tif', '.tiff', '.TIF', '.TIFF')):
         # Make sure the file path does not already end with a tiff extension.
         assert not file_path_no_ext.endswith(ext)
         file_path = file_path_no_ext + ext
-        if os.path.exists(file_path):
+        # Multiple TIFF suffixes may resolve to one file on case-insensitive volumes.
+        if os.path.exists(file_path) and not any(os.path.samefile(file_path, p) for p in file_paths):
             file_paths.append(file_path)
 
     if len(file_paths) == 0:

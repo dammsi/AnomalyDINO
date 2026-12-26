@@ -2,15 +2,18 @@ import argparse
 import csv
 import os
 
+import torch
+import faiss
 import yaml
 from tqdm import trange
 
 from src.utils import get_dataset_info, list_images, limit_cpu_threads, PREPROCESS_OPTIONS
+
 from src.detection import run_anomaly_detection
 from src.post_eval import eval_finished_run
 from src.visualize import create_sample_plots
 from src.backbones import get_model
-
+from src.device_utils import resolve_device
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Few-shot anomaly detection with AnomalyDINO.")
@@ -45,7 +48,8 @@ def parse_args():
     parser.add_argument('--save_examples', default=True, action=argparse.BooleanOptionalAction, help="Save example plots (reference/test examples and per-seed sample anomaly maps). --no-save_examples skips all plotting.")
     parser.add_argument("--eval_clf", default=True, action=argparse.BooleanOptionalAction, help="Evaluate anomaly detection performance.")
     parser.add_argument("--eval_segm", default=False, action=argparse.BooleanOptionalAction, help="Evaluate anomaly segmentation performance.")
-    parser.add_argument("--device", default='cuda:0', help="CUDA device to run on, e.g., 'cuda:0'.")
+    parser.add_argument("--device", default="auto",
+                        help="Device: auto, cpu, mps, cuda or cuda:N.")
     parser.add_argument("--num_threads", type=int, default=4,
                         help="Max. CPU threads per library (PyTorch, NumPy/scikit-learn, OpenCV, faiss); 0 = no limit (one per core). "
                              "Limiting is much faster when several runs share a machine.")
@@ -70,10 +74,36 @@ if __name__=="__main__":
 
     objects, object_anomalies, masking_default, rotation_default = get_dataset_info(args.dataset, args.preprocess, data_path=args.data_root)
 
-    # set CUDA device (e.g., 'cuda:1' -> only GPU 1 is visible, then addressed as 'cuda')
-    if args.device.startswith("cuda:"):
-        os.environ["CUDA_VISIBLE_DEVICES"] = args.device.split(":")[1]
-    model = get_model(args.model_name, 'cuda', smaller_edge_size=args.resolution, layers=args.layer)
+    # Select computation device
+    args.device = resolve_device(args.device)
+
+    print(f"Computation device: {args.device}")
+
+    # Select CUDA device when available
+    if args.device.startswith("cuda"):
+        torch.cuda.set_device(args.device)
+
+    # Check whether GPU FAISS is available
+    faiss_gpu_available = (
+        args.device.startswith("cuda")
+        and hasattr(faiss, "StandardGpuResources")
+        and hasattr(faiss, "GpuIndexFlatL2")
+        and hasattr(faiss, "GpuIndexFlatConfig")
+    )
+
+    # CPU and MPS use CPU-based FAISS
+    if not faiss_gpu_available:
+        args.faiss_on_cpu = True
+
+    print("FAISS device:", "CPU" if args.faiss_on_cpu else args.device)
+
+    # Load backbone model
+    model = get_model(
+        args.model_name,
+        args.device,
+        smaller_edge_size=args.resolution,
+        layers=args.layer
+    )
 
     if not args.model_name.startswith("dinov2"):
         masking_default = {o: False for o in objects}
@@ -103,9 +133,6 @@ if __name__=="__main__":
         with open(f"{results_dir}/args.yaml", "w") as f:
             yaml.dump(vars(args), f)
 
-        if args.faiss_on_cpu:
-            print("Warning: Running similarity search on CPU. Consider using faiss-gpu for faster inference.")
-        
         print("Results will be saved to", results_dir)
     
         for seed in seeds:
@@ -126,11 +153,11 @@ if __name__=="__main__":
                             os.makedirs(f"{plots_dir}/{object_name}", exist_ok=True)
                             os.makedirs(f"{plots_dir}/{object_name}/examples", exist_ok=True)
 
-                        # CUDA warmup (the image is loaded once, only the forward pass is repeated)
+                        # Model warmup (the image is loaded once, only the forward pass is repeated)
                         if args.warmup_iters > 0:
                             warmup_image = list_images(f"{args.data_root}/{object_name}/train/good")[0]
                             img_tensor, _ = model.prepare_image(f"{args.data_root}/{object_name}/train/good/{warmup_image}")
-                            for _ in trange(args.warmup_iters, desc="CUDA warmup", leave=False):
+                            for _ in trange(args.warmup_iters, desc="Model warmup", leave=False):
                                 model.extract_features(img_tensor)
                                          
                         anomaly_scores, time_memorybank, time_inference = run_anomaly_detection(

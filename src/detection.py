@@ -10,6 +10,7 @@ import torch
 
 from src.utils import augment_image, dists2map, plot_ref_images, list_images
 from src.post_eval import mean_top1p
+from src.device_utils import synchronize_device
 
 def run_anomaly_detection(
         model,
@@ -109,13 +110,14 @@ def run_anomaly_detection(
         
         features_ref = np.concatenate(features_ref, axis=0).astype('float32')
 
-        if faiss_on_cpu:
-            # similarity search on CPU
+        device = torch.device(getattr(model, "device", "cpu"))
+        if faiss_on_cpu or device.type != "cuda":
             knn_index = faiss.IndexFlatL2(features_ref.shape[1])
         else:
-            # similarity search on GPU
             res = faiss.StandardGpuResources()
-            knn_index = faiss.GpuIndexFlatL2(res, features_ref.shape[1])
+            config = faiss.GpuIndexFlatConfig()
+            config.device = device.index if device.index is not None else torch.cuda.current_device()
+            knn_index = faiss.GpuIndexFlatL2(res, features_ref.shape[1], config)
 
         if knn_metric == "L2_normalized":
             faiss.normalize_L2(features_ref)
@@ -181,7 +183,7 @@ def run_anomaly_detection(
                 d_masked = output_distances.reshape(grid_size2)
                 
                 # save inference time
-                torch.cuda.synchronize() # Synchronize CUDA kernels before measuring time
+                synchronize_device(device)
                 inf_time = time.time() - start_time
                 inference_times[f"{type_anomaly}/{img_test_nr}"] = inf_time
                 anomaly_score = mean_top1p(output_distances.flatten())

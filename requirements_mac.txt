@@ -1,0 +1,15 @@
+torch==2.6.0
+torchvision==0.21.0
+opencv-python==4.11.0.86 # OpenCV 5 changes image rotation slightly -> results differ from the paper (4.10-4.14 are identical)
+matplotlib
+Pillow
+numpy
+scipy
+scikit-learn
+faiss-cpu
+tqdm
+tifffile
+PyYAML
+pandas
+timm>=1.0.20 # only required for DINOv3
+pytest # for testing

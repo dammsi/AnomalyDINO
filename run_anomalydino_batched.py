@@ -4,6 +4,7 @@ import random
 import time
 
 from src.backbones import get_model
+from src.device_utils import resolve_device, clear_device_cache
 from src.utils import get_dataset_info, list_images, limit_cpu_threads, PREPROCESS_OPTIONS
 from src.post_eval import mean_top1p
 
@@ -38,7 +39,8 @@ def parse_args():
     parser.add_argument("--preprocess", type=str, default="masking_only", choices=PREPROCESS_OPTIONS,
                         help="Preprocessing setting, see 'get_dataset_info' in src/utils.py (only masking is used in the batched setting).")
     parser.add_argument("--save_examples", default=True, action=argparse.BooleanOptionalAction, help="Save example plots.")
-    parser.add_argument("--device", default='cuda:0', help="CUDA device to run on, e.g., 'cuda:0'.")
+    parser.add_argument("--device", default="auto",
+                        help="Device: auto, cpu, mps, cuda or cuda:N.")
     parser.add_argument("--num_threads", type=int, default=4,
                         help="Max. CPU threads per library (PyTorch, NumPy/scikit-learn, OpenCV, faiss); 0 = no limit (one per core). "
                              "Limiting is much faster when several runs share a machine.")
@@ -161,9 +163,9 @@ def evaluate_ad_batched(model,
                 plt.savefig(f"{plots_dir}/{object_name}_examples.png")
                 plt.close()
 
-            # free GPU memory and empty CUDA cache
+            # free GPU memory and empty device cache
             del features_all_tensors
-            torch.cuda.empty_cache()
+            clear_device_cache(device)
             
     print(f"Average inference time per sample: {np.mean(inference_times):.5f} s/sample = {1.0/np.mean(inference_times):.2f} samples/s")
     return AUROCs
@@ -172,8 +174,10 @@ if __name__=="__main__":
     args = parse_args()
     limit_cpu_threads(args.num_threads)
 
-    # set torch device
-    torch.cuda.set_device(args.device)
+    args.device = resolve_device(args.device)
+    if args.device.startswith("cuda"):
+        torch.cuda.set_device(args.device)
+    print(f"Computation device: {args.device}")
 
     if args.model_name is None:
         args.model_name = "dinov2_vit" + args.model_size.lower() + "14"
